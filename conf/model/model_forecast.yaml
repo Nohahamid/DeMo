@@ -23,3 +23,6 @@ target:
   freeze_backbone: ${freeze_backbone}
   train_scope: ${train_scope}
   semantic_weight: ${semantic_weight}
+  anchor_weight: ${anchor_weight}
+  slot_wta: ${slot_wta}
+  slot_lr_mult: ${slot_lr_mult}

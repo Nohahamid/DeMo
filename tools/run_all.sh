@@ -2,7 +2,7 @@
 # One-shot pipeline for Colab: setup -> data -> labels/slots -> train -> diagnose.
 # Every step is skipped when its result already exists, so after a disconnect just run it again.
 # Usage (from a Colab cell, Drive mounted):  !bash tools/run_all.sh
-# Env overrides: STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
+# Env overrides: RUN=v1|v2  LIMIT=300 (smoke test)  STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
 set -eo pipefail
 WORK=${WORK:-/content/drive/MyDrive/thesis_demo}
 REPO=$WORK/DeMo
@@ -11,6 +11,7 @@ NTRAIN=${NTRAIN:-50000}; EPOCHS=${EPOCHS:-3}
 exec > >(tee -a "$LOG") 2>&1
 step() { echo; echo "=== $(date '+%H:%M:%S') $*"; }
 cd "$REPO"
+git config core.fileMode false
 step "code: $(git log -1 --format='%h %s')"
 
 step "1/8 packages + Mamba"
@@ -61,26 +62,39 @@ rm -rf /content/data/DeMo_processed/val
 ln -s /content/val5k/data/DeMo_processed/val /content/data/DeMo_processed/val
 [ "$STOP_AFTER" = data ] && { step "stopped after data"; exit 0; }
 
-step "7/8 train semantic slots (${EPOCHS} epochs)"
-if [ ! -f "$WORK/sem_train.done" ]; then
+# which run: v1 = first semantic-slots run (done 2026-12-28); v2 = anchor loss + slot WTA
+RUN=${RUN:-v2}
+case "$RUN" in
+  v1) SLOT_ARGS="semantic_weight=0.1" ;;
+  v2) SLOT_ARGS="semantic_weight=0.1 anchor_weight=${ANCHOR_W:-0.5} slot_wta=true slot_lr_mult=${SLOT_LR:-10}" ;;
+  *)  SLOT_ARGS="${SLOT_ARGS:?set SLOT_ARGS for a custom RUN}" ;;
+esac
+LIMIT=${LIMIT:-}            # e.g. LIMIT=300: smoke test with 300 training batches, 1 epoch
+NAME=sem_${RUN}${LIMIT:+_smoke}
+LIMIT_ARGS=""; [ -n "$LIMIT" ] && { LIMIT_ARGS="limit_train_batches=$LIMIT"; EPOCHS=1; }
+MARK="$WORK/${NAME}.done"; [ "$NAME" = sem_v1 ] && MARK="$WORK/sem_train.done"
+
+step "7/8 train $NAME (${EPOCHS} epochs) $SLOT_ARGS $LIMIT_ARGS"
+if [ ! -f "$MARK" ]; then
   python train.py datamodule=av2 model=model_forecast gpus=1 sync_bn=false \
-    batch_size=32 num_workers=8 \
+    batch_size=32 num_workers=8 output="$NAME" \
     datamodule.target.data_root=/content/data/DeMo_processed \
     pretrained_weights=ckpts/DeMo.ckpt num_intentions=0 \
     semantic_slots=true slot_dir=data/semantic_slots \
     intention_dir=data/intention_labels_sem train_scope=decoder \
-    "oversample={1:2,2:2,3:3,4:3}" semantic_weight=0.1 \
+    "oversample={1:2,2:2,3:3,4:3}" $SLOT_ARGS $LIMIT_ARGS \
     epochs="$EPOCHS" warmup_epochs=0 lr=0.00005 save_top_k=2
-  touch "$WORK/sem_train.done"
+  touch "$MARK"
 fi
 [ "$STOP_AFTER" = train ] && { step "stopped after train"; exit 0; }
 
-step "8/8 diagnosis"
-CK=$( (ls -t outputs/*/*/checkpoints/last.ckpt outputs/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
+step "8/8 diagnosis $NAME"
+CK=$( (ls -t outputs/"$NAME"/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
+[ -n "$CK" ] || CK=$( (ls -t outputs/*/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
 [ -n "$CK" ] || { echo "no last.ckpt found under outputs/"; exit 1; }
 echo "checkpoint: $CK"
 python fusion_intent.py extract --ckpt "$CK" --split val \
   --data_root /content/val5k/data/DeMo_processed --raw_root /content/av2_val5k \
-  --intention_dir data/intention_labels_val5k --slot_dir data/semantic_slots --out "$WORK/sem_val.npz"
-python fusion_intent.py diagnose --val "$WORK/sem_val.npz" | tee "$WORK/sem_diagnosis.txt"
-step "ALL DONE. Send Claude: $WORK/sem_diagnosis.txt (or the output above)"
+  --intention_dir data/intention_labels_val5k --slot_dir data/semantic_slots --out "$WORK/${NAME}_val.npz"
+python fusion_intent.py diagnose --val "$WORK/${NAME}_val.npz" | tee "$WORK/${NAME}_diagnosis.txt"
+step "ALL DONE. Send Claude: $WORK/${NAME}_diagnosis.txt (or the output above)"
