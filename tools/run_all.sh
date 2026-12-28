@@ -76,7 +76,8 @@ fi
 [ "$STOP_AFTER" = train ] && { step "stopped after train"; exit 0; }
 
 step "8/8 diagnosis"
-CK=$(ls -t outputs/*/*/checkpoints/last.ckpt outputs/*/checkpoints/last.ckpt 2>/dev/null | head -1)
+CK=$( (ls -t outputs/*/*/checkpoints/last.ckpt outputs/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
+[ -n "$CK" ] || { echo "no last.ckpt found under outputs/"; exit 1; }
 echo "checkpoint: $CK"
 python fusion_intent.py extract --ckpt "$CK" --split val \
   --data_root /content/val5k/data/DeMo_processed --raw_root /content/av2_val5k \
