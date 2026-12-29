@@ -37,6 +37,9 @@ LAT_V = 0.3      # m/s sideways toward the target at t = 0 = already started
 BUCKETS = [("already started", -1e9, 0.0), ("within 0-1 s", 0.0, 1.0), ("within 1-2 s", 1.0, 2.0),
            ("within 2-3 s", 2.0, 3.0), ("within 3-4 s", 3.0, 4.0), ("within 4-6 s", 4.0, 6.01)]
 
+CROSS_BUCKETS = [("crosses in 0-1 s", -1e9, 1.0), ("crosses in 1-2 s", 1.0, 2.0), ("crosses in 2-3 s", 2.0, 3.0),
+                 ("crosses in 3-4 s", 3.0, 4.0), ("crosses in 4-6 s", 4.0, 6.01)]
+
 
 def onset_of(job):
     from av2.datasets.motion_forecasting import scenario_serialization
@@ -84,7 +87,7 @@ def main():
     ap.add_argument("--raw_root", required=True)
     ap.add_argument("--split", default="val")
     ap.add_argument("--labels", required=True, help="intention label CSV (scenario_id, label)")
-    ap.add_argument("--npz", nargs="+", required=True, help="NAME=path from fusion_intent.py extract")
+    ap.add_argument("--npz", nargs="*", default=[], help="NAME=path from fusion_intent.py extract")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default=None, help="CSV with one row per lane change")
     a = ap.parse_args()
@@ -132,6 +135,22 @@ def main():
                 hit = [runs[n][r[0]] for r in sel if r[0] in runs[n]]
                 cells.append(f"{100 * np.mean(hit):13.1f}%" if hit else f"{'-':>14s}")
             print(f"{b:20s} {len(sel):5d}  {np.median(cr) if cr else float('nan'):10.1f}  " + "  ".join(cells))
+    # second view, less dependent on thresholds: when does the car cross the line?
+    def cbucket(c):
+        if c is None:
+            return "no crossing found"
+        return next(b for b, lo, hi in CROSS_BUCKETS if lo < c <= hi)
+    print("\nBy crossing time (the car's centre over the line), both sides")
+    print(f"{'crossing':20s} {'n':>5s}  {'':>10s}  " + "  ".join(f"{n + ' Cov@6':>14s}" for n in names))
+    for b in [b for b, _, _ in CROSS_BUCKETS] + ["no crossing found"]:
+        sel = [r for r in rows if cbucket(r[3]) == b]
+        if not sel:
+            continue
+        cells = []
+        for n in names:
+            hit = [runs[n][r[0]] for r in sel if r[0] in runs[n]]
+            cells.append(f"{100 * np.mean(hit):13.1f}%" if hit else f"{'-':>14s}")
+        print(f"{b:20s} {len(sel):5d}  {'':>10s}  " + "  ".join(cells))
     print("\n  crossing s = median time until the car's centre is over the line")
     print("  no crossing found = labelled lane change but the offset never reaches "
           f"{CROSS_M} m against these lanes (graph gaps, short moves)")
