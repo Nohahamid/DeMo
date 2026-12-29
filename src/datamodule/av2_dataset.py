@@ -14,6 +14,9 @@ FREE = len(SEMANTICS)           # a query with no assigned meaning
 NUM_MODES = 6
 
 
+ORACLE_SEMS = {'LEFT_TURN', 'RIGHT_TURN', 'LANE_CHANGE_L', 'LANE_CHANGE_R'}
+
+
 class Av2Dataset(Dataset):
     def __init__(
         self,
@@ -25,6 +28,7 @@ class Av2Dataset(Dataset):
         train_mode: str = 'only_focal',
         intention_dir: str = None,
         slot_dir: str = None,
+        oracle_anchor: bool = False,
     ):
         assert sequence_origins[-1] == 50 and num_historical_steps <= 50
         assert train_mode in ['only_focal', 'focal_and_scored']
@@ -38,6 +42,8 @@ class Av2Dataset(Dataset):
         self.sequence_origins = sequence_origins
         self.mode = 'only_focal' if split != 'train' else train_mode
         self.radius = radius
+        # diagnostic only: the true maneuver's slot gets the true end point as its anchor
+        self.oracle_anchor = oracle_anchor
 
         # scenario_id -> intention class, made by intention_labels.py
         self.intentions = {}
@@ -116,6 +122,10 @@ class Av2Dataset(Dataset):
             j_true = LABEL_TO_SEM.get(int(label), -1)
             if j_true in chosen:
                 target = chosen.index(j_true)
+                # oracle test: turns / lane changes get the true 6 s end point (agent frame)
+                if (self.oracle_anchor and SEMANTICS[j_true] in ORACLE_SEMS
+                        and ag_dict.get('target') is not None and bool(ag_dict['target_mask'][0, -1])):
+                    anchor[target] = ag_dict['target'][0, -1].float()
         ag_dict['slot_sem'] = torch.tensor(sem, dtype=torch.long)
         ag_dict['slot_anchor'] = anchor
         ag_dict['slot_target'] = torch.tensor(target, dtype=torch.long)

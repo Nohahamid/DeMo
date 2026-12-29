@@ -28,6 +28,7 @@ train_scope: all        # all | heads | decoder (encoders frozen) | modes (only 
 # semantic mode slots (scene-conditioned allocation), files from semantic_slots.py
 semantic_slots: false
 slot_dir:
+oracle_anchor: false   # diagnostic: true maneuver's slot gets the true end point as anchor
 semantic_weight: 1.0
 anchor_weight: 0.0      # v2: pull turn / lane-change slots to their map anchor (try 1.0)
 slot_wta: false         # v2: best-of-6 only among FREE slots + the true maneuver's slot

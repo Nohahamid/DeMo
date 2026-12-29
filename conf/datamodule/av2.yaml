@@ -19,3 +19,4 @@ target:
     train_mode: 'only_focal'
     intention_dir: ${intention_dir}
     slot_dir: ${slot_dir}
+    oracle_anchor: ${oracle_anchor}

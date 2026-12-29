@@ -75,7 +75,7 @@ def extract(args):
     net.to(dev).eval()
 
     ds = Av2Dataset(data_root=args.data_root, split=args.split, intention_dir=args.intention_dir,
-                    slot_dir=args.slot_dir if has_slots else None)
+                    slot_dir=args.slot_dir if has_slots else None, oracle_anchor=args.oracle_anchor)
     dl = DataLoader(ds, batch_size=args.batch_size, collate_fn=collate_fn, num_workers=2)
     types = {}
     with open(Path(args.intention_dir) / f"{args.split}.csv") as f:
@@ -282,6 +282,7 @@ def main():
     e.add_argument("--out", required=True)
     e.add_argument("--slot_dir", default=None, help="folder with <split>.csv from semantic_slots.py "
                    "(needed for a checkpoint trained with semantic slots)")
+    e.add_argument("--oracle_anchor", action="store_true", help="diagnostic: true end point as the true slot's anchor")
     e.add_argument("--batch_size", type=int, default=32)
     e.add_argument("--workers", type=int, default=os.cpu_count())
     f = sub.add_parser("fit")

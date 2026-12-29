@@ -2,7 +2,7 @@
 # One-shot pipeline for Colab: setup -> data -> labels/slots -> train -> diagnose.
 # Every step is skipped when its result already exists, so after a disconnect just run it again.
 # Usage (from a Colab cell, Drive mounted):  !bash tools/run_all.sh
-# Env overrides: RUN=v1|v2  TAG=name  ANCHOR_W=20  SLOT_LR=10  LIMIT=300 (smoke test)  STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
+# Env overrides: RUN=v1|v2  TAG=name  ORACLE=1 (true end point as anchor, diagnostic)  ANCHOR_W=20  SLOT_LR=10  LIMIT=300 (smoke test)  STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
 set -eo pipefail
 WORK=${WORK:-/content/drive/MyDrive/thesis_demo}
 REPO=$WORK/DeMo
@@ -70,7 +70,9 @@ case "$RUN" in
   *)  SLOT_ARGS="${SLOT_ARGS:?set SLOT_ARGS for a custom RUN}" ;;
 esac
 LIMIT=${LIMIT:-}            # e.g. LIMIT=300: smoke test with 300 training batches, 1 epoch
-NAME=sem_${RUN}${TAG:+_$TAG}${LIMIT:+_smoke}   # TAG=w20 etc. keeps runs apart
+NAME=sem_${RUN}${TAG:+_$TAG}${ORACLE:+_oracle}${LIMIT:+_smoke}   # TAG=w20 etc. keeps runs apart
+ORACLE_ARGS=""; EXTRACT_ORACLE=""
+[ -n "$ORACLE" ] && { ORACLE_ARGS="oracle_anchor=true"; EXTRACT_ORACLE="--oracle_anchor"; }   # diagnostic
 LIMIT_ARGS=""; [ -n "$LIMIT" ] && { LIMIT_ARGS="limit_train_batches=$LIMIT"; EPOCHS=1; }
 MARK="$WORK/${NAME}.done"; [ "$NAME" = sem_v1 ] && MARK="$WORK/sem_train.done"
 
@@ -82,7 +84,7 @@ if [ ! -f "$MARK" ]; then
     pretrained_weights=ckpts/DeMo.ckpt num_intentions=0 \
     semantic_slots=true slot_dir=data/semantic_slots \
     intention_dir=data/intention_labels_sem train_scope=decoder \
-    "oversample={1:2,2:2,3:3,4:3}" $SLOT_ARGS $LIMIT_ARGS \
+    "oversample={1:2,2:2,3:3,4:3}" $SLOT_ARGS $ORACLE_ARGS $LIMIT_ARGS \
     epochs="$EPOCHS" warmup_epochs=0 lr=0.00005 save_top_k=2
   touch "$MARK"
 fi
@@ -95,7 +97,7 @@ CK=$( (ls -t outputs/"$NAME"/*/checkpoints/last.ckpt 2>/dev/null || true) | head
 echo "checkpoint: $CK"
 python fusion_intent.py extract --ckpt "$CK" --split val \
   --data_root /content/val5k/data/DeMo_processed --raw_root /content/av2_val5k \
-  --intention_dir data/intention_labels_val5k --slot_dir data/semantic_slots --out "$WORK/${NAME}_val.npz"
+  --intention_dir data/intention_labels_val5k --slot_dir data/semantic_slots $EXTRACT_ORACLE --out "$WORK/${NAME}_val.npz"
 python fusion_intent.py diagnose --val "$WORK/${NAME}_val.npz" | tee "$WORK/${NAME}_diagnosis.txt"
 step "9/9 lane-change coverage by onset time"
 if [ ! -f "$WORK/demo_val.npz" ]; then
