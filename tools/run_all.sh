@@ -2,7 +2,7 @@
 # One-shot pipeline for Colab: setup -> data -> labels/slots -> train -> diagnose.
 # Every step is skipped when its result already exists, so after a disconnect just run it again.
 # Usage (from a Colab cell, Drive mounted):  !bash tools/run_all.sh
-# Env overrides: RUN=v1|v2  LIMIT=300 (smoke test)  STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
+# Env overrides: RUN=v1|v2  TAG=name  ANCHOR_W=20  SLOT_LR=10  LIMIT=300 (smoke test)  STOP_AFTER=data|train  EPOCHS=3  NTRAIN=50000
 set -eo pipefail
 WORK=${WORK:-/content/drive/MyDrive/thesis_demo}
 REPO=$WORK/DeMo
@@ -66,11 +66,11 @@ ln -s /content/val5k/data/DeMo_processed/val /content/data/DeMo_processed/val
 RUN=${RUN:-v2}
 case "$RUN" in
   v1) SLOT_ARGS="semantic_weight=0.1" ;;
-  v2) SLOT_ARGS="semantic_weight=0.1 anchor_weight=${ANCHOR_W:-1.0} slot_wta=true slot_lr_mult=${SLOT_LR:-10}" ;;
+  v2) SLOT_ARGS="semantic_weight=0.1 anchor_weight=${ANCHOR_W:-20} slot_wta=true slot_lr_mult=${SLOT_LR:-10}" ;;
   *)  SLOT_ARGS="${SLOT_ARGS:?set SLOT_ARGS for a custom RUN}" ;;
 esac
 LIMIT=${LIMIT:-}            # e.g. LIMIT=300: smoke test with 300 training batches, 1 epoch
-NAME=sem_${RUN}${LIMIT:+_smoke}
+NAME=sem_${RUN}${TAG:+_$TAG}${LIMIT:+_smoke}   # TAG=w20 etc. keeps runs apart
 LIMIT_ARGS=""; [ -n "$LIMIT" ] && { LIMIT_ARGS="limit_train_batches=$LIMIT"; EPOCHS=1; }
 MARK="$WORK/${NAME}.done"; [ "$NAME" = sem_v1 ] && MARK="$WORK/sem_train.done"
 

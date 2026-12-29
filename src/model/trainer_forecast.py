@@ -234,7 +234,8 @@ class Trainer(pl.LightningModule):
             rare = (sem >= 1) & (sem <= 4)          # LEFT_TURN, RIGHT_TURN, LANE_CHANGE_L/R
             named = rare & (k.unsqueeze(0) != tgt.unsqueeze(1))
             if named.any():
-                # in units of anchor_scale (50 m), so the loss is about the size of the others
+                # in units of anchor_scale (50 m): the gradient is 1/50 of a metre-scale loss, so
+                # anchor_weight ~20-50 matches the size of the regression loss
                 s = self.net.time_decoder.anchor_scale
                 anc = data["slot_anchor"][named] / s
                 anchor_loss = F.smooth_l1_loss(y_hat[..., -1, :2][named] / s, anc, beta=0.02)
