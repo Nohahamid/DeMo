@@ -7,6 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torchmetrics import MetricCollection
+from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from src.metrics import MR, minADE, minFDE, brier_minFDE
 from src.utils.optim import WarmupCosLR
@@ -24,8 +25,32 @@ class Trainer(pl.LightningModule):
         warmup_epochs: int = 10,
         epochs: int = 60,
         weight_decay: float = 1e-4,
+        intention_weight: float = 0.5,
+        intention_class_weights: list = None,
+        freeze_backbone: bool = False,
+        train_scope: str = 'all',
+        semantic_weight: float = 1.0,
+        anchor_weight: float = 0.0,
+        slot_wta: bool = False,
+        slot_lr_mult: float = 1.0,
     ) -> None:
         super(Trainer, self).__init__()
+        assert train_scope in ('all', 'heads', 'decoder', 'modes')
+        if freeze_backbone:
+            train_scope = 'heads'
+        self.train_scope = train_scope
+        self.semantic_weight = semantic_weight
+        # v2 of the semantic slots:
+        # anchor_weight: every named query (not only the true maneuver's) is pulled to
+        #   end at its map anchor, so the lane-change query always proposes a lane change
+        # slot_wta: best-of-6 picks only among FREE queries and the true maneuver's query,
+        #   so straight driving cannot take over a named query
+        # slot_lr_mult: larger learning rate for the new slot embeddings only
+        self.anchor_weight = anchor_weight
+        self.slot_wta = slot_wta
+        self.slot_lr_mult = slot_lr_mult
+        self.intention_weight = intention_weight
+        self.freeze_backbone = freeze_backbone
         self.warmup_epochs = warmup_epochs
         self.epochs = epochs
         self.lr = lr
@@ -41,6 +66,24 @@ class Trainer(pl.LightningModule):
             self.net.load_from_checkpoint(pretrained_weights)
             print('Pretrained weights have been loaded.')
 
+        if train_scope != 'all':
+            # 'heads': only the intention heads, DeMo's trajectories stay exactly as released
+            # 'decoder': DeMo's encoders stay frozen; the decoder (with the semantic
+            #            slots) and the intention heads are trained
+            # 'modes': only the mode-query branch (+ semantic slots); the state queries
+            #          and the hybrid refinement stay as released (least forgetting)
+            keep = {
+                'heads': ('intention_head',),
+                'decoder': ('intention_head', 'time_decoder.'),
+                'modes': ('intention_head', 'time_decoder.sem_embed', 'time_decoder.anchor_embed',
+                          'time_decoder.multi_modal_query_embedding', 'time_decoder.cross_block_mode',
+                          'time_decoder.self_block_mode', 'time_decoder.predictor.'),
+            }[train_scope]
+            for n, p in self.net.named_parameters():
+                p.requires_grad = any(k in n for k in keep)
+            n_train = sum(p.numel() for p in self.net.parameters() if p.requires_grad)
+            print(f'train_scope={train_scope}: training {n_train} parameters only.')
+
         metrics = MetricCollection(
             {
                 "minADE1": minADE(k=1),
@@ -54,6 +97,15 @@ class Trainer(pl.LightningModule):
         self.laplace_loss = LaplaceNLLLoss()
         self.val_metrics = metrics.clone(prefix="val_")
         self.val_metrics_new = metrics.clone(prefix="val_new_")
+
+        num_intentions = model.get('num_intentions', 0)
+        if num_intentions > 0:
+            # class weights counter the imbalance (most agents go straight)
+            w = torch.tensor(intention_class_weights, dtype=torch.float) \
+                if intention_class_weights is not None else torch.ones(num_intentions)
+            self.register_buffer('intention_class_weights', w)
+            self.val_intent_acc = MulticlassAccuracy(num_classes=num_intentions, average='micro')
+            self.val_intent_f1 = MulticlassF1Score(num_classes=num_intentions, average='macro')
     
     def get_model(self, model_type):
         model_dict = {
@@ -98,9 +150,24 @@ class Trainer(pl.LightningModule):
         else:
             dense_reg_loss = 0
 
+        # which queries may win best-of-6 (all, unless slot_wta)
+        wta_mask = None
+        use_slots = "slot_sem" in data and getattr(self.net, "semantic_slots", False)
+        if use_slots and self.slot_wta:
+            free_id = self.net.time_decoder.free_id
+            tgt = data["slot_target"]
+            k = torch.arange(y_hat.shape[1], device=y_hat.device)
+            wta_mask = (data["slot_sem"] == free_id) | (k.unsqueeze(0) == tgt.unsqueeze(1))
+            wta_mask[~wta_mask.any(-1)] = True   # nothing allowed -> plain best-of-6
+
+        def pick(l2):
+            if wta_mask is not None:
+                l2 = l2.masked_fill(~wta_mask, float('inf'))
+            return torch.argmin(l2, dim=-1)
+
         # loss for output of mode query
         l2_norm = torch.norm(y_hat[..., :2] - y.unsqueeze(1), dim=-1).sum(dim=-1)
-        best_mode = torch.argmin(l2_norm, dim=-1)
+        best_mode = pick(l2_norm)
         y_hat_best = y_hat[torch.arange(y_hat.shape[0]), best_mode]
         agent_reg_loss = F.smooth_l1_loss(y_hat_best[..., :2], y)
         agent_cls_loss = F.cross_entropy(pi, best_mode.detach(), label_smoothing=0.2)
@@ -108,7 +175,7 @@ class Trainer(pl.LightningModule):
         # loss for final output
         if new_y_hat is not None:
             l2_norm_new = torch.norm(new_y_hat[..., :2] - y.unsqueeze(1), dim=-1).sum(dim=-1)
-            best_mode_new = torch.argmin(l2_norm_new, dim=-1)
+            best_mode_new = pick(l2_norm_new)
             new_y_hat_best = new_y_hat[torch.arange(new_y_hat.shape[0]), best_mode_new]
             new_agent_reg_loss = F.smooth_l1_loss(new_y_hat_best[..., :2], y)
         else:
@@ -141,6 +208,53 @@ class Trainer(pl.LightningModule):
                 new_agent_reg_loss + dense_reg_loss + new_pi_reg_loss
         loss = loss + laplace_loss + laplace_loss_new
 
+        # semantic slots: the query that stands for the true maneuver must fit
+        # the true path (this is what teaches a query what "lane change" means)
+        sem_loss = None
+        if "slot_target" in data and getattr(self.net, "semantic_slots", False):
+            tgt = data["slot_target"]
+            sel = tgt >= 0
+            if sel.any():
+                idx = torch.arange(tgt.shape[0], device=tgt.device)[sel]
+                sem_loss = F.smooth_l1_loss(y_hat[idx, tgt[sel]], y[sel])
+                if new_y_hat is not None:
+                    sem_loss = sem_loss + F.smooth_l1_loss(new_y_hat[idx, tgt[sel]], y[sel])
+                loss = loss + self.semantic_weight * sem_loss
+
+        # semantic slots v2: every named query (except the true maneuver's, which fits
+        # the true path above) ends at its own map anchor
+        anchor_loss = None
+        if use_slots and self.anchor_weight > 0:
+            free_id = self.net.time_decoder.free_id
+            tgt = data["slot_target"]
+            k = torch.arange(y_hat.shape[1], device=y_hat.device)
+            # only the rare maneuvers (turns, lane changes): STRAIGHT is learned anyway, and
+            # STOP's anchor is the start point (pulling it there dragged every path back)
+            sem = data["slot_sem"]
+            rare = (sem >= 1) & (sem <= 4)          # LEFT_TURN, RIGHT_TURN, LANE_CHANGE_L/R
+            named = rare & (k.unsqueeze(0) != tgt.unsqueeze(1))
+            if named.any():
+                # in units of anchor_scale (50 m): the gradient is 1/50 of a metre-scale loss, so
+                # anchor_weight ~20-50 matches the size of the regression loss
+                s = self.net.time_decoder.anchor_scale
+                anc = data["slot_anchor"][named] / s
+                anchor_loss = F.smooth_l1_loss(y_hat[..., -1, :2][named] / s, anc, beta=0.02)
+                if new_y_hat is not None:
+                    anchor_loss = anchor_loss + F.smooth_l1_loss(new_y_hat[..., -1, :2][named] / s, anc, beta=0.02)
+                loss = loss + self.anchor_weight * anchor_loss
+
+        # intention loss: the agent's intention, and the intention of the
+        # mode closest to the ground truth (that mode should carry the name)
+        intent_loss = None
+        if "intent_logits" in out and "intention" in data:
+            label = data["intention"]
+            if (label >= 0).any():
+                w = self.intention_class_weights
+                intent_loss = F.cross_entropy(out["intent_logits"], label, weight=w, ignore_index=-100)
+                mode_logits = out["mode_intent_logits"][torch.arange(label.shape[0]), best_mode]
+                intent_loss = intent_loss + F.cross_entropy(mode_logits, label, weight=w, ignore_index=-100)
+                loss = loss + self.intention_weight * intent_loss
+
         disp_dict = {
             f"{tag}loss": loss.item(),
             f"{tag}reg_loss": agent_reg_loss.item(),
@@ -155,12 +269,23 @@ class Trainer(pl.LightningModule):
             disp_dict[f"{tag}reg_loss_new_pi"] = new_pi_reg_loss.item()
         if dense_predict is not None:
             disp_dict[f"{tag}reg_loss_dense"] = dense_reg_loss.item()
+        if intent_loss is not None:
+            disp_dict[f"{tag}intent_loss"] = intent_loss.item()
+        if sem_loss is not None:
+            disp_dict[f"{tag}semantic_loss"] = sem_loss.item()
+        if anchor_loss is not None:
+            disp_dict[f"{tag}anchor_loss"] = anchor_loss.item()
 
         return loss, disp_dict
 
     def training_step(self, data, batch_idx):
         if isinstance(data, list):
             data = data[-1]
+        if self.train_scope == 'heads':
+            self.net.eval()  # no drop-path noise in the frozen backbone
+        elif self.train_scope in ('decoder', 'modes'):
+            self.net.eval()
+            self.net.time_decoder.train()
         out = self(data)
         loss, loss_dict = self.cal_loss(out, data)
 
@@ -187,6 +312,15 @@ class Trainer(pl.LightningModule):
             out['pi'] = out['new_pi']
         if out['new_y_hat'] is not None:
             metrics_new = self.val_metrics_new(out, data['target'][:, 0])
+
+        if "intent_logits" in out and "intention" in data:
+            valid = data["intention"] >= 0
+            if valid.any():
+                pred = out["intent_logits"][valid].argmax(-1)
+                self.val_intent_acc.update(pred, data["intention"][valid])
+                self.val_intent_f1.update(pred, data["intention"][valid])
+                self.log("val_intent_acc", self.val_intent_acc, on_step=False, on_epoch=True)
+                self.log("val_intent_f1", self.val_intent_f1, on_step=False, on_epoch=True)
 
         self.log_dict(
             metrics,
@@ -266,20 +400,14 @@ class Trainer(pl.LightningModule):
         union_params = decay | no_decay
         assert len(inter_params) == 0
 
-        optim_groups = [
-            {
-                "params": [
-                    param_dict[param_name] for param_name in sorted(list(decay))
-                ],
-                "weight_decay": self.weight_decay,
-            },
-            {
-                "params": [
-                    param_dict[param_name] for param_name in sorted(list(no_decay))
-                ],
-                "weight_decay": 0.0,
-            },
-        ]
+        is_slot = lambda n: 'time_decoder.sem_embed' in n or 'time_decoder.anchor_embed' in n
+        optim_groups = []
+        for names, wd in ((decay, self.weight_decay), (no_decay, 0.0)):
+            for slot in (False, True):
+                ps = [param_dict[n] for n in sorted(names) if is_slot(n) == slot]
+                if ps:
+                    optim_groups.append({"params": ps, "weight_decay": wd,
+                                         "lr_scale": self.slot_lr_mult if slot else 1.0})
 
         optimizer = torch.optim.AdamW(
             optim_groups, lr=self.lr, weight_decay=self.weight_decay
