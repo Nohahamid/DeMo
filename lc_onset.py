@@ -102,7 +102,7 @@ def main():
     with multiprocessing.Pool(a.workers) as pool:
         rows = list(tqdm(pool.imap(onset_of, jobs, chunksize=4), total=len(jobs), desc="onset"))
 
-    runs = {}
+    runs, cond = {}, {}
     for spec in a.npz:
         name, path = spec.split("=", 1)
         if not Path(path).exists():
@@ -110,6 +110,9 @@ def main():
             continue
         z = np.load(path, allow_pickle=True)
         runs[name] = {s: bool((z["rule"][i] == z["label"][i]).any()) for i, s in enumerate(z["scenario_id"])}
+        ok = z["rule"] == z["label"][:, None]
+        cond[name] = {s: (float(z["fde"][i][ok[i]].min()), float(z["ade"][i][ok[i]].min()))
+                      for i, s in enumerate(z["scenario_id"]) if ok[i].any()}
 
     def bucket(o):
         if o is None:
@@ -151,6 +154,18 @@ def main():
             hit = [runs[n][r[0]] for r in sel if r[0] in runs[n]]
             cells.append(f"{100 * np.mean(hit):13.1f}%" if hit else f"{'-':>14s}")
         print(f"{b:20s} {len(sel):5d}  {'':>10s}  " + "  ".join(cells))
+    # semantic coverage is not enough: how good is the best lane-change path when there is one?
+    print("\nBest right-maneuver path when one exists: condFDE / condADE (m), both sides")
+    print(f"{'onset':20s} " + "  ".join(f"{n:>18s}" for n in names))
+    for b in order:
+        sel = [r for r in rows if bucket(r[2]) == b]
+        cells = []
+        for n in names:
+            v = [cond[n][r[0]] for r in sel if r[0] in cond[n]]
+            cells.append(f"{np.mean([x[0] for x in v]):6.2f} / {np.mean([x[1] for x in v]):4.2f} (n{len(v):3d})"
+                         if v else f"{'-':>18s}")
+        if sel:
+            print(f"{b:20s} " + "  ".join(cells))
     print("\n  crossing s = median time until the car's centre is over the line")
     print("  no crossing found = labelled lane change but the offset never reaches "
           f"{CROSS_M} m against these lanes (graph gaps, short moves)")
