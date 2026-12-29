@@ -228,12 +228,18 @@ class Trainer(pl.LightningModule):
             free_id = self.net.time_decoder.free_id
             tgt = data["slot_target"]
             k = torch.arange(y_hat.shape[1], device=y_hat.device)
-            named = (data["slot_sem"] != free_id) & (k.unsqueeze(0) != tgt.unsqueeze(1))
+            # only the rare maneuvers (turns, lane changes): STRAIGHT is learned anyway, and
+            # STOP's anchor is the start point (pulling it there dragged every path back)
+            sem = data["slot_sem"]
+            rare = (sem >= 1) & (sem <= 4)          # LEFT_TURN, RIGHT_TURN, LANE_CHANGE_L/R
+            named = rare & (k.unsqueeze(0) != tgt.unsqueeze(1))
             if named.any():
-                anc = data["slot_anchor"][named]
-                anchor_loss = F.smooth_l1_loss(y_hat[..., -1, :2][named], anc)
+                # in units of anchor_scale (50 m), so the loss is about the size of the others
+                s = self.net.time_decoder.anchor_scale
+                anc = data["slot_anchor"][named] / s
+                anchor_loss = F.smooth_l1_loss(y_hat[..., -1, :2][named] / s, anc, beta=0.02)
                 if new_y_hat is not None:
-                    anchor_loss = anchor_loss + F.smooth_l1_loss(new_y_hat[..., -1, :2][named], anc)
+                    anchor_loss = anchor_loss + F.smooth_l1_loss(new_y_hat[..., -1, :2][named] / s, anc, beta=0.02)
                 loss = loss + self.anchor_weight * anchor_loss
 
         # intention loss: the agent's intention, and the intention of the

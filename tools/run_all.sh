@@ -66,7 +66,7 @@ ln -s /content/val5k/data/DeMo_processed/val /content/data/DeMo_processed/val
 RUN=${RUN:-v2}
 case "$RUN" in
   v1) SLOT_ARGS="semantic_weight=0.1" ;;
-  v2) SLOT_ARGS="semantic_weight=0.1 anchor_weight=${ANCHOR_W:-0.5} slot_wta=true slot_lr_mult=${SLOT_LR:-10}" ;;
+  v2) SLOT_ARGS="semantic_weight=0.1 anchor_weight=${ANCHOR_W:-1.0} slot_wta=true slot_lr_mult=${SLOT_LR:-10}" ;;
   *)  SLOT_ARGS="${SLOT_ARGS:?set SLOT_ARGS for a custom RUN}" ;;
 esac
 LIMIT=${LIMIT:-}            # e.g. LIMIT=300: smoke test with 300 training batches, 1 epoch
