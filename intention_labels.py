@@ -54,6 +54,11 @@ STAY_M = 1.5             # end point this close to a lane it could reach by driv
 VEHICLE_TYPES = {"vehicle", "bus", "motorcyclist", "cyclist"}
 
 
+def _cross2(a, b) -> float:
+    """z of the 2-D cross product (np.cross refuses 2-D vectors in numpy 2)."""
+    return float(a[0] * b[1] - a[1] * b[0])
+
+
 def wrap_deg(a: float) -> float:
     return (a + 180.0) % 360.0 - 180.0
 
@@ -130,7 +135,7 @@ def offset_from_lanes(am: ArgoverseStaticMap, xy: np.ndarray, lanes) -> tuple[fl
         d = np.linalg.norm(q - xy, axis=1)
         i = int(d.argmin())
         if d[i] < best:
-            best, side = float(d[i]), float(np.cross(ab[i], xy - q[i]))
+            best, side = float(d[i]), _cross2(ab[i], xy - q[i])
     return best, side
 
 
@@ -197,7 +202,7 @@ def label_states(am: ArgoverseStaticMap, p0, h0: float, p1, h1: float, object_ty
     # The graph has gaps (often inside intersections). Fall back on the sideways
     # offset of the end point relative to the starting heading.
     fwd = np.array([math.cos(h0), math.sin(h0)])
-    lat = float(np.cross(fwd, p1 - p0))  # > 0 = left of the start heading
+    lat = _cross2(fwd, p1 - p0)  # > 0 = left of the start heading
     info.update(reason="graph gap, lateral fallback", lateral_m=round(lat, 2))
     if lat > LATERAL_M:
         return CLASSES.index("LANE_CHANGE_L"), info

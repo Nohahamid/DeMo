@@ -14,7 +14,7 @@ cd "$REPO"
 git config core.fileMode false
 step "code: $(git log -1 --format='%h %s')"
 
-step "1/8 packages + Mamba"
+step "1/9 packages + Mamba"
 if ! python -c "import mamba_ssm, av2, hydra" 2>/dev/null; then
   pip install -q av2==0.2.1 hydra-core==1.3.2 pytorch-lightning torchmetrics==0.10.2 timm einops rich gdown tensorboard "numpy<2" ninja packaging wheel
   pip uninstall -y -q mamba_ssm causal_conv1d || true
@@ -22,30 +22,30 @@ if ! python -c "import mamba_ssm, av2, hydra" 2>/dev/null; then
 fi
 python -c "import torch; from mamba_ssm.modules.mamba_simple import Mamba; m=Mamba(d_model=128,bimamba=True).cuda(); print('Mamba OK', tuple(m(torch.randn(2,60,128,device='cuda')).shape))"
 
-step "2/8 checkpoint"
+step "2/9 checkpoint"
 mkdir -p ckpts; [ -f ckpts/DeMo.ckpt ] || gdown -q 1xqj8T5M2cczIZU26poseAQri6VE6v9a0 -O ckpts/DeMo.ckpt
 ls -lh ckpts/DeMo.ckpt
 
-step "3/8 restore cached data from Drive"
+step "3/9 restore cached data from Drive"
 if [ ! -d /content/data/DeMo_processed/train ] && [ -f "$WORK/data_cache.tar" ]; then
   tar -xf "$WORK/data_cache.tar" -C /content
 fi
 
-step "4/8 val 5k: download + preprocess"
+step "4/9 val 5k: download + preprocess"
 if [ "$(ls /content/val5k/data/DeMo_processed/val 2>/dev/null | wc -l)" -lt 4900 ]; then
   python tools/download_av2.py /content/av2_val5k val 5000
   mkdir -p /content/val5k && (cd /content/val5k && python "$REPO/preprocess.py" --data_root /content/av2_val5k -p)
 fi
 echo "val processed: $(ls /content/val5k/data/DeMo_processed/val | wc -l)"
 
-step "5/8 train ${NTRAIN}: download + preprocess"
+step "5/9 train ${NTRAIN}: download + preprocess"
 if [ "$(ls /content/data/DeMo_processed/train 2>/dev/null | wc -l)" -lt $((NTRAIN * 98 / 100)) ]; then
   python tools/download_av2.py /content/av2_raw train "$NTRAIN"
   (cd /content && python "$REPO/preprocess.py" --data_root /content/av2_raw -p)
 fi
 echo "train processed: $(ls /content/data/DeMo_processed/train | wc -l)"
 
-step "6/8 labels + slots (+ save cache to Drive)"
+step "6/9 labels + slots (+ save cache to Drive)"
 need_raw() { [ -d "$1" ] || { echo "raw data $1 missing: delete $WORK/data_cache.tar and run again"; exit 1; }; }
 [ -f data/intention_labels/train.csv ] || { need_raw /content/av2_raw; python intention_labels.py --data_root /content/av2_raw --split train --out data/intention_labels/train.csv; }
 [ -f data/intention_labels_val5k/val.csv ] || python intention_labels.py --data_root /content/av2_val5k --split val --out data/intention_labels_val5k/val.csv
@@ -74,7 +74,7 @@ NAME=sem_${RUN}${TAG:+_$TAG}${LIMIT:+_smoke}   # TAG=w20 etc. keeps runs apart
 LIMIT_ARGS=""; [ -n "$LIMIT" ] && { LIMIT_ARGS="limit_train_batches=$LIMIT"; EPOCHS=1; }
 MARK="$WORK/${NAME}.done"; [ "$NAME" = sem_v1 ] && MARK="$WORK/sem_train.done"
 
-step "7/8 train $NAME (${EPOCHS} epochs) $SLOT_ARGS $LIMIT_ARGS"
+step "7/9 train $NAME (${EPOCHS} epochs) $SLOT_ARGS $LIMIT_ARGS"
 if [ ! -f "$MARK" ]; then
   python train.py datamodule=av2 model=model_forecast gpus=1 sync_bn=false \
     batch_size=32 num_workers=8 output="$NAME" \
@@ -88,7 +88,7 @@ if [ ! -f "$MARK" ]; then
 fi
 [ "$STOP_AFTER" = train ] && { step "stopped after train"; exit 0; }
 
-step "8/8 diagnosis $NAME"
+step "8/9 diagnosis $NAME"
 CK=$( (ls -t outputs/"$NAME"/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
 [ -n "$CK" ] || CK=$( (ls -t outputs/*/*/checkpoints/last.ckpt 2>/dev/null || true) | head -1)
 [ -n "$CK" ] || { echo "no last.ckpt found under outputs/"; exit 1; }
@@ -97,4 +97,13 @@ python fusion_intent.py extract --ckpt "$CK" --split val \
   --data_root /content/val5k/data/DeMo_processed --raw_root /content/av2_val5k \
   --intention_dir data/intention_labels_val5k --slot_dir data/semantic_slots --out "$WORK/${NAME}_val.npz"
 python fusion_intent.py diagnose --val "$WORK/${NAME}_val.npz" | tee "$WORK/${NAME}_diagnosis.txt"
+step "9/9 lane-change coverage by onset time"
+if [ ! -f "$WORK/demo_val.npz" ]; then
+  [ -f "$WORK/fusion_val.npz" ] && cp "$WORK/fusion_val.npz" "$WORK/demo_val.npz" || \
+  python fusion_intent.py extract --ckpt ckpts/DeMo.ckpt --data_root /content/val5k/data/DeMo_processed \
+    --raw_root /content/av2_val5k --split val --intention_dir data/intention_labels_val5k --out "$WORK/demo_val.npz"
+fi
+python lc_onset.py --raw_root /content/av2_val5k --split val --labels data/intention_labels_val5k/val.csv \
+  --npz DeMo="$WORK/demo_val.npz" v1="$WORK/sem_v1_val.npz" "$NAME=$WORK/${NAME}_val.npz" \
+  --out "$WORK/${NAME}_onset.csv" | tee "$WORK/${NAME}_onset.txt"
 step "ALL DONE. Send Claude: $WORK/${NAME}_diagnosis.txt (or the output above)"
